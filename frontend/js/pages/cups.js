@@ -2,11 +2,28 @@
 (function () {
   const api = "/api/cups";
   const title = "色泽杯测";
+  function renderGate(box, gate) {
+    if (!box) return;
+    if (!gate || !gate.blocked) { box.textContent = "门灯数据缺失"; return; }
+    if (!gate.blocked.length) {
+      box.innerHTML = '<span class="chip ok">可测轨：已入档生豆衍生批</span>';
+      return;
+    }
+    box.innerHTML = '<p class="muted">草稿生豆关联批禁开杯，写口已拦：</p>' +
+      gate.blocked.map(r =>
+        `<div><span class="chip warn">拦阻</span> 批号 ${r.batch_no} · 生豆 ${r.bean_lot} · 生豆态 ${r.bean_status || "查无"}</div>`
+      ).join("");
+  }
+  async function refreshGate() {
+    const out = await CF.get("/api/gate/snapshot");
+    renderGate(document.getElementById("gate-box"), out.cup_gate);
+  }
   async function refresh() {
     const rows = await CF.get(api);
     CF.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "note"]);
     const sum = await CF.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
+    await refreshGate();
   }
   function bind() {
     CF.wireChrome();

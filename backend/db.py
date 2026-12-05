@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS cup_color(
   created_at TEXT,
   updated_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cup_color_cup_no ON cup_color(cup_no);
 CREATE TABLE IF NOT EXISTS moisture_recheck(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   moist_no TEXT NOT NULL,

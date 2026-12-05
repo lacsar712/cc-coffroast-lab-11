@@ -6,6 +6,34 @@ from typing import Any
 
 from db import audit, connect, now_iso
 
+# 试/草稿档家族：未入档生豆，下游正式写口（色泽杯测等）禁止引用
+TRIAL_DRAFT_STATUSES = ("草稿", "试焙", "试煮", "试凝", "试拆", "试配")
+
+
+def is_archived_status(status: str) -> bool:
+    """已入档生豆：脱离试/草稿家族才允许下游正式写口引用。"""
+    return str(status or "") not in TRIAL_DRAFT_STATUSES
+
+
+def get_by_lot(bean_lot: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        r = conn.execute(
+            "SELECT * FROM green_bean WHERE bean_lot=? ORDER BY id DESC LIMIT 1",
+            (bean_lot,),
+        ).fetchone()
+    return dict(r) if r else None
+
+
+def archived_bean_lots() -> list[str]:
+    """可测轨：仅已入档生豆键；草稿/试档一律排除。"""
+    marks = ", ".join("?" for _ in TRIAL_DRAFT_STATUSES)
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT bean_lot FROM green_bean WHERE status NOT IN ({marks})",
+            TRIAL_DRAFT_STATUSES,
+        ).fetchall()
+    return [r["bean_lot"] for r in rows]
+
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:

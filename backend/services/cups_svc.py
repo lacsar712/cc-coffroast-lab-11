@@ -2,9 +2,65 @@
 """咖啡烘焙曲线台 · 色泽杯测（渥堆/F0/扣留匣/放行证/轧染/切向/波美 禁同骨）。"""
 from __future__ import annotations
 
+import sqlite3
+import threading
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import beans_svc
+
+# 同锁：两端抢登同一草稿生豆关联批时，门闩检查与写入须在同一把锁内串行
+_CUP_WRITE_LOCK = threading.Lock()
+
+
+def _batch_bean_row(conn, batch_no: str) -> dict[str, Any] | None:
+    """批号 → 关联生豆（联表）；批号无生豆可依也算不可测。"""
+    r = conn.execute(
+        """
+        SELECT b.batch_no AS batch_no, b.bean_lot AS bean_lot, g.status AS bean_status
+        FROM roast_batch b
+        LEFT JOIN green_bean g ON g.bean_lot = b.bean_lot
+        WHERE b.batch_no=?
+        ORDER BY b.id DESC
+        LIMIT 1
+        """,
+        (batch_no,),
+    ).fetchone()
+    return dict(r) if r else None
+
+
+def draft_blocked_batches() -> list[dict[str, Any]]:
+    """杯测拦阻册：关联生豆仍是试/草稿档（或查无生豆）的烘焙批。"""
+    marks = ", ".join("?" for _ in beans_svc.TRIAL_DRAFT_STATUSES)
+    with connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT b.batch_no AS batch_no, b.bean_lot AS bean_lot, g.status AS bean_status
+            FROM roast_batch b
+            LEFT JOIN green_bean g ON g.bean_lot = b.bean_lot
+            WHERE g.status IN ({marks}) OR g.status IS NULL
+            ORDER BY b.id DESC
+            """,
+            beans_svc.TRIAL_DRAFT_STATUSES,
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def eligible_batches() -> list[dict[str, Any]]:
+    """可测轨：只挂已入档生豆衍生批，草稿外。"""
+    marks = ", ".join("?" for _ in beans_svc.TRIAL_DRAFT_STATUSES)
+    with connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT b.batch_no AS batch_no, b.bean_lot AS bean_lot, g.status AS bean_status
+            FROM roast_batch b
+            INNER JOIN green_bean g ON g.bean_lot = b.bean_lot
+            WHERE g.status NOT IN ({marks})
+            ORDER BY b.id DESC
+            """,
+            beans_svc.TRIAL_DRAFT_STATUSES,
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -39,13 +95,29 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     cols = ['cup_no', 'batch_no', 'agtron', 'status', 'note', 'actor', 'created_at', 'updated_at']
     values = [data.get(c) for c in cols]
     ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO cup_color (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
+    # 同锁串行：门闩检查与写入不可被另一请求插入，双轨只走已入档生豆
+    with _CUP_WRITE_LOCK:
+        with connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            ref = _batch_bean_row(conn, str(data["batch_no"]))
+            if ref is None:
+                raise ValueError(
+                    f"杯测拒开：批号 {data['batch_no']} 无关联生豆，禁止开杯"
+                )
+            if not beans_svc.is_archived_status(ref.get("bean_status")):
+                raise ValueError(
+                    f"杯测拒开：生豆 {ref.get('bean_lot')} 仍为草稿档"
+                    f"（{ref.get('bean_status')}），定档前禁止开色泽杯测"
+                )
+            try:
+                cur = conn.execute(
+                    "INSERT INTO cup_color (" + ", ".join(cols) + ") VALUES (" + ph + ")",
+                    values,
+                )
+                conn.commit()
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(f"cup_no {data['cup_no']} 已存在，同窗色泽档不得双写") from exc
+            item_id = int(cur.lastrowid)
     audit("cup_color", item_id, "create", "色泽杯测写入", actor)
     item = get_item(item_id)
     if not item:
